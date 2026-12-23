@@ -296,6 +296,7 @@ neues `--web-password` übergeben wird. Der CT wird gestartet, falls er gestoppt
 | Sprache | Das Upstream-Backend liefert Web-API-Texte auf Englisch (nur die Desktop-App bindet den deutschen gettext-Katalog). Die moderne UI übersetzt die wichtigsten Muster (Prüfschritte, Gegenprüfungen, Aufgaben, Formularlabels); einzelne Detailtexte bleiben englisch. |
 | PWA/Offline | Manifest + Service Worker sind eingebaut. Browser aktivieren den Service Worker nur in **sicheren Kontexten** (HTTPS oder localhost). Über `http://<LAN-IP>:8080` funktioniert alles online; Offline-Cache der App-Hülle (nie API-Daten) und Install-Prompt erst hinter HTTPS. |
 | Ports | Moderne UI = `PORT` (Default 8080), klassische = `PORT+1` (Default 8081); `3000` ist intern reserviert. Maximal `65534`, `2999` kollidiert mit dem Backend. |
+| DHCP | Der CT nutzt standardmäßig DHCP – die IP kann sich nach Neuinstallation/Reboot ändern (im Test `.20` → `.248`). Für feste Erreichbarkeit DHCP-Reservierung im Router oder `--ip/--gateway` nutzen. |
 | Daten | `/var/lib/steuererklaerung` liegt auf dem rootfs des CT. Größere Belegbestände brauchen mehr Disk (`--rootfs`). |
 | Web-Passwort | Benutzer/Passwort stehen in `/etc/steuererklaerung/web-auth.env` (CT, 600) und werden in `--status`/Summary angezeigt. |
 | DNS | Der Installer prüft DNS im CT (3×) und schreibt bei Bedarf Fallback-Nameserver + DHCP-Schutz. |
@@ -305,12 +306,34 @@ neues `--web-password` übergeben wird. Der CT wird gestartet, falls er gestoppt
 
 **Datum:** 2026-12-23 · **Host:** ProxSmartHome (PVE **9.1.1**) · **Upstream:**
 `JumpLink/steuererklaerung` **v0.1.9** · **Installer:** v1.1.0 · **Repo:**
-`HatchetMan111/FairyTaleSteuerServer` · **Live-Instanz:** wird nach dem Push über den
-veröffentlichten Einzeiler getestet und hier dokumentiert.
+`HatchetMan111/FairyTaleSteuerServer` (Script/UI-Commit `0c996bf`) ·
+**Live-Instanz:** **CT 203**, Hostname `steuererklaerung`, **http://10.120.1.248:8080**
+(moderne Oberfläche), **http://10.120.1.248:8081** (klassisch)
 
-> Der Live-Test der neuen Oberfläche (Installation/Update über den veröffentlichten
-> GitHub-Einzeiler, moderne UI auf `:8080`, klassische UI auf `:8081`, PWA-Dateien,
-> `ui_check.py` live + Demo, Reboot) wird nach dem Push ergänzt.
+> **Getestet über den veröffentlichten GitHub-Einzeiler** (Raw-URL HTTP 200, SHA-256 identisch
+> zum Commit; UI-Archiv von codeload HTTP 200 mit `ui/dist`). Reihenfolge: (1) `--update` auf dem
+> bestehenden CT 203 (v1.0.0 → v1.1.0), (2) frischer Lauf mit `-- --non-interactive --force`
+> (neuer CT 203, neue DHCP-IP `.248`), (3) `--update` auf der frischen Installation,
+> (4) Reboot, (5) `--status`.
+
+| Prüfpunkt | Ergebnis |
+|---|---|
+| Update v1.0.0 → v1.1.0 (veröffentlichter Einzeiler) | `-- --update --non-interactive`: Exit 0; Upstream neu gebaut; `ui/dist` aus dem Repo-Archiv nach `/opt/steuererklaerung-ui` entpackt (2 Assets); alle Verifikationen grün (inkl. moderne + klassische UI, Manifest/Service Worker) |
+| Frische Installation (veröffentlichter Einzeiler) | `-- --non-interactive --force`: Exit 0; CT 203 gelöscht und neu erstellt; IP **10.120.1.248**; Template `ubuntu-26.04-standard_26.04-1_amd64.tar.zst` (kein Download), Storage `local`; `unprivileged: 1`, `onboot: 1`, `features: nesting=1,keyctl=1`, 2 vCPU, 4096 MB RAM, 1024 MB Swap, 10 GB Disk; ASCII-`description`; alle 10 Verifikationsschritte grün |
+| Build | gjs **1.88.0**, Node **v24.24.0**, gjsify **0.64.48**, `gjsify install --immutable` (632 Pakete), `build:gjs` + `build:web` erfolgreich; danach 2,7 GB / 9,8 GB belegt (`/opt/steuererklaerung` 888 MB, `/opt/steuererklaerung-ui` 544 KB, `/var/lib/steuererklaerung` 408 KB) |
+| Service / Ports | `steuererklaerung.service` + `nginx` active; Backend `127.0.0.1:3000`; nginx lauscht auf **8080** (modern) und **8081** (klassisch), beide mit Basic-Auth; Default-Site entfernt |
+| Auth / Header | ohne Login: `/api/meta` auf 8080 → **401**, `/` auf 8081 → **401**; mit Login: `/api/meta` → **200**, `/` modern → **200** (`data-app="steuer"` + `/assets/`), `/` klassisch → **200** (`<bh-app>`). Header: HTML/Manifest/`sw.js` `Cache-Control: no-cache`, `/assets/*` `public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: same-origin`, Manifest `Content-Type: application/manifest+json`, `sw.js` mit `Service-Worker-Allowed: /` |
+| PWA live | `/manifest.webmanifest`, `/sw.js`, `/icons/icon-192.png`, `/icons/icon-512.png`, `/icons/icon-maskable-512.png`, `/apple-touch-icon.png`, `/favicon.svg` → **HTTP 200**; Manifest mit Name, `start_url`, Icons 192/512 + maskable; `sw.js` cachet `steuer-shell-v1` und überspringt `/api/*` |
+| UI-Check live (Playwright/Chromium) | Leerer Workspace: Onboarding erkannt, Jahresauswahl deaktiviert; alle Ansichten (Übersicht, Buchungen, Belege, Steuer, Konten, Einstellungen) auf 390 px mobil + 1440 px Desktop, Breiten 320–1920 px: kein horizontales Scrollen, Inputs ≥ 16 px, keine Überläufer, keine JS-/Netzwerkfehler → **161 passed / 0 issues** (auch nach Update und nach Reboot) |
+| UI-Check Demo-Modus (lokal) | Gegen die Upstream-Demo-API (`STEUER_DEMO=1`, fiktive Fischer & Weber GbR): Entitätswechsel inkl. `privat`, Buchungs-Drawer + Filter, alle Ansichten → **171 passed / 0 issues**; keine 404en, keine Konsolenfehler |
+| Service Worker (localhost) | Auf `http://127.0.0.1` (sicherer Kontext): SW registriert und kontrolliert die Seite; Cache `steuer-shell-v1` enthält nur App-Hülle/Icons/Manifest, **keine `/api/`-Einträge**; Offline-Neuladen liefert die gecachte Shell (Backend-Fehler wird sauber angezeigt). Über `http://10.120.1.248:8080` ist `isSecureContext=false` → keine SW-Registrierung, keine Fehler |
+| Interaktionen (Demo) | Beleg-Upload (PDF) inkl. Cache-Rebuild, Beleg mit Buchung verknüpfen, Buchungs-Drawer per Escape schließen, Filter „Nur unklassifizierte“, Einstellungen speichern (Toast), Theme-Umschalter hell/dunkel |
+| Update-Test auf frischer Installation | `-- --update --non-interactive`: Exit 0; Hashes vor/nach identisch: `steuererklaerung.json` `180bfb…`, `.env` `44f8ab…`, `web-auth.env` `51aaa6…`, `/opt/steuererklaerung-ui/index.html` `f1b64a…`; `install.env` enthält `PORT=8080`, `OLD_PORT=8081`, `UI_DIR=/opt/steuererklaerung-ui` |
+| Reboot-Test | `pct reboot 203` → Service `active`, Backend 200, moderne UI 200, klassische UI 200, IP unverändert `10.120.1.248`; anschließender UI-Check **161/0** |
+| Status-Test | `-- --status`: Exit 0; Container running, Service läuft (Backend 3000, moderne UI 8080, klassisch 8081), Version v0.1.9, Web-UI 401/200, klassische UI 200, Daten 408 KB |
+| Mock-Harness | `bash harness/run.sh`: **232 passed / 0 failed** (inkl. neuer Fälle: Portgrenzen, UI-Archiv/nginx/App-Shell/PWA, klassische UI, fehlende UI/PWA-Dateien); `shellcheck -S warning` für Installer + Harness ohne Warnungen |
+| Vorschaubilder | `docs/preview.png` (1440×900), `docs/preview-mobile.png` (390×844 @3x) und `docs/preview-steuer.png` (1440×900) aus dem **Demo-Modus** (fiktive Fischer & Weber GbR, Banner „Demodaten“) |
+| Host-Aufräumen | Temporärer Demo-nginx/-Server auf dem Host entfernt (durch Neuinstallation ohnehin weg); **CT 203 bleibt als Live-Instanz** (`http://10.120.1.248:8080` / `:8081`) |
 
 ## Lizenz
 
