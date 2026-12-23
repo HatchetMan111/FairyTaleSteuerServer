@@ -16,7 +16,7 @@
 #  Mein ELSTER hochgeladen.
 #
 #  Installation (auf dem Proxmox-Host als root):
-#    bash -c "$(wget --no-cache --no-cookies -qLO - https://raw.githubusercontent.com/HatchetMan111/Steuererklaerung-Proxmox/main/install/steuererklaerung.sh)"
+#    bash -c "$(wget --no-cache --no-cookies -qLO - https://raw.githubusercontent.com/HatchetMan111/FairyTaleSteuerServer/main/install/steuererklaerung.sh)"
 #
 #  Update / Status / Deinstall / Debug:
 #    ... " --update   |   ... " --status   |   ... " --uninstall   |   ... " --debug
@@ -36,7 +36,7 @@ INTERNAL_PORT="3000"
 APP_PORT="${PORT:-8080}"
 PORT_SET="false"
 REPO_OWNER="HatchetMan111"
-REPO_NAME="Steuererklaerung-Proxmox"
+REPO_NAME="FairyTaleSteuerServer"
 REPO_BRANCH="main"
 RAW_URL="https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_BRANCH}/install/steuererklaerung.sh"
 ONE_LINER='bash -c "$(wget --no-cache --no-cookies -qLO - '"${RAW_URL}"')"'

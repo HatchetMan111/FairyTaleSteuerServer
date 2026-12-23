@@ -30,7 +30,7 @@ Ein-Klick-Installer für [JumpLink/steuererklaerung](https://github.com/JumpLink
 ## Installation (Einzeiler, auf dem Proxmox-Host als root)
 
 ```bash
-bash -c "$(wget --no-cache --no-cookies -qLO - https://raw.githubusercontent.com/HatchetMan111/Steuererklaerung-Proxmox/main/install/steuererklaerung.sh)"
+bash -c "$(wget --no-cache --no-cookies -qLO - https://raw.githubusercontent.com/HatchetMan111/FairyTaleSteuerServer/main/install/steuererklaerung.sh)"
 ```
 
 Das Script:
@@ -183,7 +183,7 @@ Alle Befehle laufen über den veröffentlichten Einzeiler (auf dem Proxmox-Host 
 
 ```bash
 # Update: holt das neueste Upstream-Release, baut neu, behält Konfiguration/Daten/Login
-bash -c "$(wget --no-cache --no-cookies -qLO - https://raw.githubusercontent.com/HatchetMan111/Steuererklaerung-Proxmox/main/install/steuererklaerung.sh)" -- --update
+bash -c "$(wget --no-cache --no-cookies -qLO - https://raw.githubusercontent.com/HatchetMan111/FairyTaleSteuerServer/main/install/steuererklaerung.sh)" -- --update
 
 # Status (Container, Service, Version, Web-UI, Daten)
 ... " --status
