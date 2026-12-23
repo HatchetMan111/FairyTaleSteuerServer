@@ -215,25 +215,30 @@ falls er gestoppt war.
 
 **Datum:** 2026-12-23 · **Host:** ProxSmartHome (PVE **9.1.1**, Kernel 6.17.2-2-pve) ·
 **Upstream:** `JumpLink/steuererklaerung` **v0.1.9** · **Installer:** v1.0.0 ·
-**Live-Instanz:** **CT 203**, Hostname `steuererklaerung`, **10.120.1.16:8080**
+**Repo:** `HatchetMan111/FairyTaleSteuerServer` (Script-Commit `17c440d`) ·
+**Live-Instanz:** **CT 203**, Hostname `steuererklaerung`, **http://10.120.1.20:8080**
 
-> Der erste Lauf erfolgte mit der lokalen Script-Kopie (vor Repo-Anlage). Der Lauf über den
-> **veröffentlichten GitHub-Einzeiler** wird nach dem Push nachgezogen und hier ergänzt.
+> **Getestet über den veröffentlichten GitHub-Einzeiler** (Raw-URL HTTP 200, SHA-256 identisch
+> zum Commit): Ein erster Aufruf ohne Optionen erkannte korrekt den noch vorhandenen Test-CT 203
+> und brach mit Update/`--force`-Hinweis ab (Idempotenz-Guard). Der frische Lauf erfolgte mit
+> `-- --non-interactive --force` (Exit 0), danach `-- --update` und `-- --status` über denselben
+> veröffentlichten Einzeiler.
 
 | Prüfpunkt | Ergebnis |
 |---|---|
-| Installation | Exit 0; CT 203 erstellt und gestartet; IP 10.120.1.16 |
-| Template / Storage | `ubuntu-26.04-standard_26.04-1_amd64.tar.zst` nach `local` geladen; Storage **`local`** (16,9 GB frei; `local-lvm` unter der 25-%-Reserve) |
-| Container (`pct config`) | `unprivileged: 1`, `onboot: 1`, `features: nesting=1,keyctl=1`, 2 vCPU, 4096 MB RAM, 1024 MB Swap, 10 GB Disk (`local`, raw) |
-| Build | gjs **1.88.0**, Node **v24.24.0**, gjsify **0.64.48** (aus `app/package.json`), `gjsify install --immutable` (632 Pakete), `build:gjs` + `build:web` (Vite: 2,46 s) erfolgreich; Disk danach 2,7 GB / 9,8 GB belegt |
-| Service / HTTP | `steuererklaerung.service` + `nginx` **active**; Backend `127.0.0.1:3000`, nginx `0.0.0.0:8080`; ohne Login **401**, mit Login `/api/meta` **200**, `/` **200** (`<bh-app>`); Assets JS `text/javascript`, CSS `text/css` |
+| Installation (veröffentlichter Einzeiler) | Exit 0; CT 203 frisch erstellt und gestartet; IP **10.120.1.20**; `--force` ersetzte den vorherigen Test-CT |
+| Template / Storage | `ubuntu-26.04-standard_26.04-1_amd64.tar.zst` war bereits in `local` (kein Download); Storage **`local`** (14,6 GB frei; `local-lvm` unter der 25-%-Reserve) |
+| Container (`pct config`) | `unprivileged: 1`, `onboot: 1`, `features: nesting=1,keyctl=1`, 2 vCPU, 4096 MB RAM, 1024 MB Swap, 10 GB Disk (`local`, raw), ASCII-`description` |
+| Build | gjs **1.88.0**, Node **v24.24.0**, gjsify **0.64.48** (aus `app/package.json`), `gjsify install --immutable` (632 Pakete), `build:gjs` + `build:web` erfolgreich; Disk danach 2,7 GB / 9,8 GB belegt (App-Installation 888 MB) |
+| Service / HTTP | `steuererklaerung.service` + `nginx` **active**; Backend `127.0.0.1:3000`, nginx `0.0.0.0:8080`; ohne Login **401**, mit Login `/api/meta` **200**, `/` **200** (`<bh-app>`, `text/html`); Assets JS `text/javascript`, CSS `text/css` |
 | CLI | `steuer --help`, `steuer config show`, `steuer config validate` als Dienstuser `steuer` lauffähig; erstes Manifest `meine-steuer` („Meine Steuer“, `privat`) angelegt |
-| Reboot-Test | `pct reboot 203` → Service + HTTP 200 wieder aktiv (Uptime 36 s), IP unverändert |
-| Update-Test | `--update`: Exit 0, v0.1.9 neu gebaut, Service/HTTP grün; SHA-256 von `steuererklaerung.json`, `.env` und `web-auth.env` vor/nach **identisch** |
+| Reboot-Test | `pct reboot 203` → Service + HTTP 200 wieder aktiv (Uptime 9,8 s), IP unverändert `10.120.1.20` |
+| Update-Test (veröffentlichter Einzeiler) | `-- --update`: Exit 0, v0.1.9 neu gebaut, Login/Port behalten, Service/HTTP grün; SHA-256 von `steuererklaerung.json`, `.env` und `web-auth.env` vor/nach **identisch** (`180bfb…`, `44f8ab…`, `31437e…`) |
+| Status-Test | `-- --status`: Exit 0; Service läuft, Version v0.1.9, Web-UI 401/200, Port 8080 erkannt |
 | UI-Check (Playwright/Chromium) | **Live (leerer Workspace):** Mobile 320/360/375/390/414/430 px + Desktop 768/1024/1280/1440/1920 px – kein horizontales Scrollen, keine Überläufer, Inputs ≥ 16 px → **53 passed / 0 issues** (14 erwartete 404en für das leere Jahr ignoriert). **Demo-Modus (befüllte Daten):** **58 passed / 0 issues**, 9 Sidebar-Ansichten durchgeklickt, keine JS-/Netzwerkfehler |
 | PWA / Offline | Upstream liefert **kein** `manifest.webmanifest` und **keinen** Service Worker (`/manifest.webmanifest`, `/sw.js` → 404). Daher **online-only**, keine PWA-Installierbarkeit/Offline-Funktion; im LAN per HTTP ohnehin kein Secure Context. |
 | Vorschaubild | `docs/preview.png` (1440×900) + `docs/preview-mobile.png` (390×844 @3x) aus dem **Demo-Modus** (fiktive Fischer & Weber GbR) |
-| Host-Aufräumen | Temporärer Demo-nginx/-Server entfernt; CT 203 bleibt als Live-Instanz bestehen |
+| Host-Aufräumen | Temporärer Demo-nginx/-Server und Test-Skripte entfernt; **CT 203 bleibt als Live-Instanz** (`http://10.120.1.20:8080`) |
 
 ## Lizenz
 
