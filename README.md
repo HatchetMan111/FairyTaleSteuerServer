@@ -17,6 +17,16 @@ Ein-Klick-Installer für [JumpLink/steuererklaerung](https://github.com/JumpLink
 
 ![Vorschaubild der Web-UI der Steuererklärung](docs/preview.png)
 
+<details>
+<summary>Mobile Ansicht (390 × 844)</summary>
+
+![Mobile Vorschau der Web-UI](docs/preview-mobile.png)
+
+</details>
+
+> Das Vorschaubild entstand im **Demo-Modus** der App (fiktive „Fischer & Weber GbR“, Banner
+> „Demodaten – fiktive Beispieldaten“), damit keine echten Steuerdaten zu sehen sind.
+
 ## Installation (Einzeiler, auf dem Proxmox-Host als root)
 
 ```bash
@@ -108,6 +118,10 @@ Ressourcen-Tabelle:
 1. **Web-UI** öffnen: `http://<CT-IP>:8080` → Login mit Benutzer `steuer` und dem im Summary
    angezeigten Passwort. Ansichten: Übersicht, Belege, Buchungen, Rechnungen, Kontakte,
    Auswertungen, Steuer (EÜR, USt-VA, GewSt, ESt), Einstellungen.
+   **Hinweis zum leeren Start-Workspace:** Solange noch keine Transaktionen importiert sind,
+   gibt es für die Entität kein „Jahr mit Daten“. **Konten** und **Einstellungen** funktionieren
+   sofort; **Übersicht/Buchungen** zeigen bis zum ersten Datenimport „Jahr … ist nicht geladen“
+   (die Upstream-UI setzt vorhandene Daten voraus).
 2. **Konfiguration** im Container (per `pct enter <CTID>` oder SSH):
    ```bash
    steuer config show                 # Manifest + Entitäten (Secrets redigiert)
@@ -125,10 +139,12 @@ Ressourcen-Tabelle:
    Qonto, Paperless-ngx, FinTS-PINs, optionale LLM-Keys. Vorlage ist `app/.env.example`.
 5. **Datenimport** (Beispiele, siehe Upstream-README `app/README.md`):
    ```bash
-   steuer transactions import-camt <datei.xml>
-   steuer fints sync
-   steuer elster euer 2025 --entity meine-steuer     # EÜR berechnen / XML erzeugen
+   steuer transactions import <camt.xml>       # CAMT.052/053-Kontoauszug importieren
+   steuer transactions sync                    # Qonto/FinTS (Qonto ohne TAN, FinTS mit TAN)
+   steuer elster euer report --year 2025 --by transactions   # EÜR/Kennzahlen
+   steuer elster ustva generate-xml --year 2025 --quarter 1  # USt-VA-XML für Mein ELSTER
    ```
+   Nach dem ersten Import erscheint das Jahr auch in der Web-Übersicht.
 
 ## ELSTER / ERiC – bitte lesen
 
@@ -197,8 +213,27 @@ falls er gestoppt war.
 
 ## Live-Test-Nachweis
 
-_Ausstehend – wird nach dem Live-Lauf auf ProxSmartHome mit Datum, Commit, CT-ID, IP,
-Exit-Codes, Reboot-/Update-Ergebnis und UI-Check ergänzt._
+**Datum:** 2026-12-23 · **Host:** ProxSmartHome (PVE **9.1.1**, Kernel 6.17.2-2-pve) ·
+**Upstream:** `JumpLink/steuererklaerung` **v0.1.9** · **Installer:** v1.0.0 ·
+**Live-Instanz:** **CT 203**, Hostname `steuererklaerung`, **10.120.1.16:8080**
+
+> Der erste Lauf erfolgte mit der lokalen Script-Kopie (vor Repo-Anlage). Der Lauf über den
+> **veröffentlichten GitHub-Einzeiler** wird nach dem Push nachgezogen und hier ergänzt.
+
+| Prüfpunkt | Ergebnis |
+|---|---|
+| Installation | Exit 0; CT 203 erstellt und gestartet; IP 10.120.1.16 |
+| Template / Storage | `ubuntu-26.04-standard_26.04-1_amd64.tar.zst` nach `local` geladen; Storage **`local`** (16,9 GB frei; `local-lvm` unter der 25-%-Reserve) |
+| Container (`pct config`) | `unprivileged: 1`, `onboot: 1`, `features: nesting=1,keyctl=1`, 2 vCPU, 4096 MB RAM, 1024 MB Swap, 10 GB Disk (`local`, raw) |
+| Build | gjs **1.88.0**, Node **v24.24.0**, gjsify **0.64.48** (aus `app/package.json`), `gjsify install --immutable` (632 Pakete), `build:gjs` + `build:web` (Vite: 2,46 s) erfolgreich; Disk danach 2,7 GB / 9,8 GB belegt |
+| Service / HTTP | `steuererklaerung.service` + `nginx` **active**; Backend `127.0.0.1:3000`, nginx `0.0.0.0:8080`; ohne Login **401**, mit Login `/api/meta` **200**, `/` **200** (`<bh-app>`); Assets JS `text/javascript`, CSS `text/css` |
+| CLI | `steuer --help`, `steuer config show`, `steuer config validate` als Dienstuser `steuer` lauffähig; erstes Manifest `meine-steuer` („Meine Steuer“, `privat`) angelegt |
+| Reboot-Test | `pct reboot 203` → Service + HTTP 200 wieder aktiv (Uptime 36 s), IP unverändert |
+| Update-Test | `--update`: Exit 0, v0.1.9 neu gebaut, Service/HTTP grün; SHA-256 von `steuererklaerung.json`, `.env` und `web-auth.env` vor/nach **identisch** |
+| UI-Check (Playwright/Chromium) | **Live (leerer Workspace):** Mobile 320/360/375/390/414/430 px + Desktop 768/1024/1280/1440/1920 px – kein horizontales Scrollen, keine Überläufer, Inputs ≥ 16 px → **53 passed / 0 issues** (14 erwartete 404en für das leere Jahr ignoriert). **Demo-Modus (befüllte Daten):** **58 passed / 0 issues**, 9 Sidebar-Ansichten durchgeklickt, keine JS-/Netzwerkfehler |
+| PWA / Offline | Upstream liefert **kein** `manifest.webmanifest` und **keinen** Service Worker (`/manifest.webmanifest`, `/sw.js` → 404). Daher **online-only**, keine PWA-Installierbarkeit/Offline-Funktion; im LAN per HTTP ohnehin kein Secure Context. |
+| Vorschaubild | `docs/preview.png` (1440×900) + `docs/preview-mobile.png` (390×844 @3x) aus dem **Demo-Modus** (fiktive Fischer & Weber GbR) |
+| Host-Aufräumen | Temporärer Demo-nginx/-Server entfernt; CT 203 bleibt als Live-Instanz bestehen |
 
 ## Lizenz
 
