@@ -1,0 +1,13 @@
+# Logs / temporäre Dateien
+*.log
+.env
+.env.*
+!.env.example
+
+# Editor / OS
+.DS_Store
+*.swp
+
+# Lokale Testartefakte
+.shots/
+harness/.tmp/
