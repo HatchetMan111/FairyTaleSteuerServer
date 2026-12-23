@@ -26,19 +26,22 @@
 set -Eeuo pipefail
 
 # ── Metadaten ───────────────────────────────────────────────────────────────
-INSTALLER_VERSION="1.0.0"
+INSTALLER_VERSION="1.1.0"
 APP_NAME="Steuererklärung"
 APP_SLUG="steuererklaerung"
 SERVICE_NAME="steuererklaerung"
 INSTALL_DIR="/opt/steuererklaerung"
+UI_DIR="/opt/steuererklaerung-ui"
 DATA_DIR="/var/lib/steuererklaerung"
 INTERNAL_PORT="3000"
 APP_PORT="${PORT:-8080}"
+OLD_PORT=""
 PORT_SET="false"
 REPO_OWNER="HatchetMan111"
 REPO_NAME="FairyTaleSteuerServer"
 REPO_BRANCH="main"
 RAW_URL="https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_BRANCH}/install/steuererklaerung.sh"
+UI_ARCHIVE_URL="https://codeload.github.com/${REPO_OWNER}/${REPO_NAME}/tar.gz/refs/heads/${REPO_BRANCH}"
 ONE_LINER='bash -c "$(wget --no-cache --no-cookies -qLO - '"${RAW_URL}"')"'
 UPSTREAM_OWNER="JumpLink"
 UPSTREAM_REPO="steuererklaerung"
@@ -181,9 +184,10 @@ Container:
   --tz ZONE            Zeitzone im Container (Default: ${TZ_NAME})
 
 App:
-  --port PORT          LAN-Port der nginx-Web-UI (Default: ${APP_PORT}, min. 1024)
-  --web-user USER      Basic-Auth-Benutzer der Web-UI (Default: ${WEB_USER})
-  --web-password PW    Basic-Auth-Passwort der Web-UI (Default: generiert, bleibt bei --update)
+  --port PORT          LAN-Port der modernen Web-UI (Default: ${APP_PORT}, min. 1024)
+                       Klassische Upstream-Oberfläche läuft auf PORT+1
+  --web-user USER      Basic-Auth-Benutzer beider Web-Oberflächen (Default: ${WEB_USER})
+  --web-password PW    Basic-Auth-Passwort der Web-Oberflächen (Default: generiert, bleibt bei --update)
   --version TAG        Upstream-Release-Tag (Default: neuestes Release, Fallback ${UPSTREAM_FALLBACK})
 
 Umgebungsvariablen: CTID CPU RAM DISK SWAP UNPRIV BRIDGE STATIC_IP GATEWAY
@@ -266,6 +270,13 @@ validate_args() {
   fi
   if [[ "$APP_PORT" == "$INTERNAL_PORT" ]]; then
     die "Port ${APP_PORT} ist im Container für das Web-Backend reserviert – bitte einen anderen LAN-Port wählen."
+  fi
+  if (( APP_PORT > 65534 )); then
+    die "Port ${APP_PORT} nicht möglich: die klassische Oberfläche benötigt Port $((APP_PORT + 1)) (max. 65534 erlaubt)."
+  fi
+  OLD_PORT=$((APP_PORT + 1))
+  if [[ "$OLD_PORT" == "$INTERNAL_PORT" ]]; then
+    die "Port ${APP_PORT} würde mit dem internen Web-Backend (${INTERNAL_PORT}) kollidieren – bitte anderen LAN-Port wählen."
   fi
   for pair in "CPU:$CT_CORES" "RAM:$CT_MEMORY" "Disk:$CT_ROOTFS" "Swap:$CT_SWAP"; do
     name="${pair%%:*}"
@@ -824,8 +835,8 @@ write_inner_script() {
 #!/usr/bin/env bash
 # =============================================================================
 # Steuererklaerung – In-Container-Setup (idempotent, safe für Update & Re-Run)
-# Variablen via env: PORT, INTERNAL_PORT, TZ_NAME, UPSTREAM_VERSION,
-#                    WEB_USER, WEB_PASSWORD (leer = bestehende behalten)
+# Variablen via env: PORT, OLD_PORT, INTERNAL_PORT, TZ_NAME, UPSTREAM_VERSION,
+#                    UI_ARCHIVE_URL, WEB_USER, WEB_PASSWORD (leer = bestehende behalten)
 # Daten in /var/lib/steuererklaerung bleiben bei einem Update unberührt.
 # =============================================================================
 set -Eeuo pipefail
@@ -838,13 +849,16 @@ err()  { echo "✘ $1" >&2; }
 die()  { err "$1"; exit 1; }
 
 : "${PORT:?PORT fehlt (env)}"
+: "${OLD_PORT:?OLD_PORT fehlt (env)}"
 : "${INTERNAL_PORT:=3000}"
 : "${TZ_NAME:=Europe/Berlin}"
 : "${UPSTREAM_VERSION:?UPSTREAM_VERSION fehlt (env)}"
+: "${UI_ARCHIVE_URL:?UI_ARCHIVE_URL fehlt (env)}"
 : "${WEB_USER:=steuer}"
 WEB_PASSWORD="${WEB_PASSWORD:-}"
 
 INSTALL_DIR=/opt/steuererklaerung
+UI_DIR=/opt/steuererklaerung-ui
 DATA_DIR=/var/lib/steuererklaerung
 APP_USER=steuer
 UPSTREAM_GIT="https://github.com/JumpLink/steuererklaerung.git"
@@ -973,6 +987,32 @@ for d in "$INSTALL_DIR/node_modules/@gjsify/http-soup-bridge-linux-x64/prebuilds
 done
 [[ -z "$missing" ]] || die "Native gjsify-Prebuilds fehlen:${missing}"
 
+echo ">>> Moderne Oberfläche holen (ui/dist aus ${REPO_NAME:-FairyTaleSteuerServer}) ..."
+UI_TMP=$(mktemp -d /tmp/steuer-ui.XXXXXX)
+if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 180 \
+      -o "$UI_TMP/ui.tar.gz" "$UI_ARCHIVE_URL"; then
+  rm -rf "$UI_TMP"
+  die "UI-Archiv konnte nicht geladen werden (${UI_ARCHIVE_URL})"
+fi
+if ! tar -xzf "$UI_TMP/ui.tar.gz" -C "$UI_TMP"; then
+  rm -rf "$UI_TMP"
+  die "UI-Archiv konnte nicht entpackt werden"
+fi
+UI_SRC=$(find "$UI_TMP" -maxdepth 4 -type d -path '*/ui/dist' -print -quit 2>/dev/null || true)
+if [[ -z "$UI_SRC" || ! -f "$UI_SRC/index.html" || ! -d "$UI_SRC/assets" ]]; then
+  rm -rf "$UI_TMP"
+  die "ui/dist (index.html + assets) nicht im UI-Archiv gefunden"
+fi
+rm -rf "${UI_DIR}.new"
+mkdir -p "${UI_DIR}.new"
+cp -a "$UI_SRC/." "${UI_DIR}.new/"
+rm -rf "$UI_TMP"
+rm -rf "$UI_DIR"
+mv "${UI_DIR}.new" "$UI_DIR"
+chown -R root:root "$UI_DIR"
+chmod -R a+rX "$UI_DIR"
+echo "    Oberfläche nach ${UI_DIR} entpackt ($(find "$UI_DIR/assets" -type f | wc -l | tr -d ' ') Assets)"
+
 echo ">>> Dienstbenutzer, Datenverzeichnis und Workspace ..."
 if ! id -u "$APP_USER" >/dev/null 2>&1; then
   useradd --system --home-dir "$DATA_DIR" --no-create-home --shell /usr/sbin/nologin "$APP_USER"
@@ -1080,14 +1120,71 @@ chmod 640 /etc/nginx/.htpasswd-steuer
 
 cat > /etc/steuererklaerung/install.env <<ENV
 PORT=${PORT}
+OLD_PORT=${OLD_PORT}
 INTERNAL_PORT=${INTERNAL_PORT}
 UPSTREAM_VERSION=${UPSTREAM_VERSION}
+UI_DIR=${UI_DIR}
 ENV
 chmod 600 /etc/steuererklaerung/install.env
 
 cat > /etc/nginx/sites-available/steuererklaerung.conf <<NGINX
 server {
     listen ${PORT} default_server;
+    server_name _;
+
+    root ${UI_DIR};
+    index index.html;
+    client_max_body_size 100m;
+
+    auth_basic "Steuererklaerung";
+    auth_basic_user_file /etc/nginx/.htpasswd-steuer;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:${INTERNAL_PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    location = /manifest.webmanifest {
+        default_type application/manifest+json;
+        add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        try_files \$uri =404;
+    }
+
+    location = /sw.js {
+        add_header Cache-Control "no-cache" always;
+        add_header Service-Worker-Allowed "/" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        try_files \$uri =404;
+    }
+
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        try_files \$uri =404;
+    }
+
+    location / {
+        add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "same-origin" always;
+        try_files \$uri \$uri/ /index.html;
+    }
+}
+NGINX
+ln -sfn /etc/nginx/sites-available/steuererklaerung.conf /etc/nginx/sites-enabled/steuererklaerung.conf
+
+# Klassische Upstream-Review-UI als Fallback auf PORT+1 (gleiche Basic-Auth).
+cat > /etc/nginx/sites-available/steuererklaerung-klassisch.conf <<NGINXOLD
+server {
+    listen ${OLD_PORT} default_server;
     server_name _;
 
     client_max_body_size 100m;
@@ -1105,8 +1202,8 @@ server {
         proxy_read_timeout 300s;
     }
 }
-NGINX
-ln -sfn /etc/nginx/sites-available/steuererklaerung.conf /etc/nginx/sites-enabled/steuererklaerung.conf
+NGINXOLD
+ln -sfn /etc/nginx/sites-available/steuererklaerung-klassisch.conf /etc/nginx/sites-enabled/steuererklaerung-klassisch.conf
 rm -f /etc/nginx/sites-enabled/default
 nginx -t >/dev/null 2>&1 || { nginx -t || true; die "nginx-Konfiguration ungültig"; }
 
@@ -1137,11 +1234,17 @@ code_noauth=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.
 [[ "$code_noauth" == "401" ]] || die "nginx-Auth-Schutz fehlt (HTTP ${code_noauth:-?} ohne Login, erwartet 401)"
 code_auth=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -u "${WEB_USER}:${WEB_PASSWORD}" "http://127.0.0.1:${PORT}/api/meta" || true)
 [[ "$code_auth" == "200" ]] || die "Web-UI hinter nginx antwortet nicht (HTTP ${code_auth:-?} mit Login)"
-code_root=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -u "${WEB_USER}:${WEB_PASSWORD}" "http://127.0.0.1:${PORT}/" || true)
-[[ "$code_root" == "200" ]] || die "Web-UI-Startseite antwortet nicht (HTTP ${code_root:-?} mit Login)"
+body_root=$(curl -fsSL --max-time 10 -u "${WEB_USER}:${WEB_PASSWORD}" "http://127.0.0.1:${PORT}/" || true)
+[[ "$body_root" == *'data-app="steuer"'* ]] || die "Moderne Oberfläche liefert nicht die erwartete App-Shell (data-app=\"steuer\")"
+code_manifest=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -u "${WEB_USER}:${WEB_PASSWORD}" "http://127.0.0.1:${PORT}/manifest.webmanifest" || true)
+[[ "$code_manifest" == "200" ]] || die "PWA-Manifest nicht erreichbar (HTTP ${code_manifest:-?})"
+code_sw=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -u "${WEB_USER}:${WEB_PASSWORD}" "http://127.0.0.1:${PORT}/sw.js" || true)
+[[ "$code_sw" == "200" ]] || die "Service Worker nicht erreichbar (HTTP ${code_sw:-?})"
+body_old=$(curl -fsSL --max-time 10 -u "${WEB_USER}:${WEB_PASSWORD}" "http://127.0.0.1:${OLD_PORT}/" || true)
+[[ "$body_old" == *"<bh-app"* ]] || die "Klassische Oberfläche auf Port ${OLD_PORT} liefert nicht die erwartete App-Shell (<bh-app>)"
 
 rm -f /tmp/npm-gjsify.log
-echo ">>> Setup abgeschlossen: Steuererklärung ${UPSTREAM_VERSION} (Web-UI http://127.0.0.1:${PORT}, Login ${WEB_USER})."
+echo ">>> Setup abgeschlossen: Steuererklärung ${UPSTREAM_VERSION} (moderne UI http://127.0.0.1:${PORT}, klassisch :${OLD_PORT}, Login ${WEB_USER})."
 INNEREOF
 }
 
@@ -1152,8 +1255,9 @@ run_inner_setup() {
   write_inner_script
   pct push "$ct_id" "$TMP_DIR/setup-inner.sh" /root/setup-inner.sh
   # set -o pipefail: ein Crash im Inner-Script darf nicht durch `tee` maskiert werden.
-  pct exec "$ct_id" -- env PORT="$APP_PORT" INTERNAL_PORT="$INTERNAL_PORT" \
+  pct exec "$ct_id" -- env PORT="$APP_PORT" OLD_PORT="$OLD_PORT" INTERNAL_PORT="$INTERNAL_PORT" \
       TZ_NAME="$TZ_NAME" UPSTREAM_VERSION="$UPSTREAM_VERSION" \
+      UI_ARCHIVE_URL="$UI_ARCHIVE_URL" \
       WEB_USER="$WEB_USER" WEB_PASSWORD="$WEB_PASSWORD" \
       bash -c 'set -o pipefail; bash /root/setup-inner.sh 2>&1 | tee /var/log/steuererklaerung-setup.log'
 }
@@ -1167,7 +1271,7 @@ verify_installation() {
 
   while true; do
     if pct exec "$ct_id" -- systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
-      ok "Service ${SERVICE_NAME} läuft (Web-Backend 127.0.0.1:${INTERNAL_PORT}, nginx :${APP_PORT})"
+      ok "Service ${SERVICE_NAME} läuft (Backend 127.0.0.1:${INTERNAL_PORT}, moderne UI :${APP_PORT}, klassisch :${OLD_PORT})"
       break
     fi
     tries=$((tries + 1))
@@ -1192,6 +1296,26 @@ ${diag}
   else
     die "Web-Build fehlt im Container.
   Debug: pct exec ${ct_id} -- tail -n 50 /var/log/steuererklaerung-setup.log"
+  fi
+
+  if pct exec "$ct_id" -- test -f "${UI_DIR}/index.html" 2>/dev/null; then
+    ok "Moderne Oberfläche vorhanden (${UI_DIR}/index.html)"
+  else
+    die "Moderne Oberfläche fehlt im Container (${UI_DIR}/index.html).
+  Debug: pct exec ${ct_id} -- tail -n 80 /var/log/steuererklaerung-setup.log"
+  fi
+
+  local ui_pwa_ok="1" ui_part=""
+  for ui_part in manifest.webmanifest sw.js assets; do
+    if ! pct exec "$ct_id" -- test -e "${UI_DIR}/${ui_part}" 2>/dev/null; then
+      ui_pwa_ok="0"
+    fi
+  done
+  if [[ "$ui_pwa_ok" == "1" ]]; then
+    ok "PWA-Dateien vorhanden (manifest.webmanifest, sw.js, assets/)"
+  else
+    die "PWA-Dateien oder Assets fehlen in ${UI_DIR}.
+  Debug: pct exec ${ct_id} -- ls -la ${UI_DIR}"
   fi
 
   if [[ -z "${WEB_PASSWORD:-}" || -z "${WEB_USER:-}" ]]; then
@@ -1241,11 +1365,34 @@ ${diag}"
   done
 
   body=$(curl -fsSL --max-time 10 -u "${WEB_USER}:${WEB_PASSWORD}" "http://${ct_ip}:${APP_PORT}/" 2>/dev/null || true)
-  if [[ "$body" == *"<bh-app"* ]]; then
-    ok "Web-UI liefert die App-Shell (HTML mit <bh-app>)"
+  if [[ "$body" == *'data-app="steuer"'* && "$body" == *"/assets/"* ]]; then
+    ok "Moderne Web-UI liefert die App-Shell (data-app=\"steuer\", /assets/)"
   else
-    die "Web-UI liefert nicht die erwartete App-Shell (index.html mit <bh-app>).
+    die "Moderne Web-UI liefert nicht die erwartete App-Shell (index.html mit data-app=\"steuer\" und /assets/).
   Debug: curl -su ${WEB_USER}:… http://${ct_ip}:${APP_PORT}/ | head"
+  fi
+
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -u "${WEB_USER}:${WEB_PASSWORD}" \
+         "http://${ct_ip}:${APP_PORT}/manifest.webmanifest" 2>/dev/null || true)
+  [[ "$code" == "200" ]] || die "PWA-Manifest nicht erreichbar (HTTP ${code:-000} auf /manifest.webmanifest)."
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -u "${WEB_USER}:${WEB_PASSWORD}" \
+         "http://${ct_ip}:${APP_PORT}/sw.js" 2>/dev/null || true)
+  [[ "$code" == "200" ]] || die "Service Worker nicht erreichbar (HTTP ${code:-000} auf /sw.js)."
+  body_sw=$(curl -fsSL --max-time 10 -u "${WEB_USER}:${WEB_PASSWORD}" "http://${ct_ip}:${APP_PORT}/sw.js" 2>/dev/null || true)
+  if [[ "$body_sw" == *"steuer-shell-"* ]]; then
+    ok "PWA-Manifest und Service Worker erreichbar (HTTP 200, Cache nur App-Hülle)"
+  else
+    die "Service Worker hat nicht den erwarteten Inhalt (steuer-shell-Cache fehlt)."
+  fi
+
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://${ct_ip}:${OLD_PORT}/" 2>/dev/null || true)
+  [[ "$code" == "401" ]] || die "Klassische Oberfläche auf Port ${OLD_PORT} hat keinen Basic-Auth-Schutz (HTTP ${code:-000} ohne Login, erwartet 401)."
+  body_old=$(curl -fsSL --max-time 10 -u "${WEB_USER}:${WEB_PASSWORD}" "http://${ct_ip}:${OLD_PORT}/" 2>/dev/null || true)
+  if [[ "$body_old" == *"<bh-app"* ]]; then
+    ok "Klassische Oberfläche erreichbar (http://${ct_ip}:${OLD_PORT}, App-Shell mit <bh-app>)"
+  else
+    die "Klassische Oberfläche auf Port ${OLD_PORT} liefert nicht die erwartete App-Shell (index.html mit <bh-app>).
+  Debug: curl -su ${WEB_USER}:… http://${ct_ip}:${OLD_PORT}/ | head"
   fi
 }
 
@@ -1274,8 +1421,9 @@ print_summary() {
 
   echo ""
   echo -e "  ${GN}${BOLD}════════════════════════════════════════════════════════════${CL}"
-  echo -e "  ${GN}  🌐 Web-UI:      http://${ct_ip}:${APP_PORT}${CL}"
-  echo -e "  ${GN}  🔐 Login:       Benutzer '${WEB_USER}' / Passwort '${WEB_PASSWORD}' (HTTP Basic Auth)${CL}"
+  echo -e "  ${GN}  🌐 Web-UI:      http://${ct_ip}:${APP_PORT}  (moderne Oberfläche mit PWA)${CL}"
+  echo -e "  ${GN}  🗂  Klassisch:   http://${ct_ip}:${OLD_PORT}  (Upstream-Review-UI als Fallback)${CL}"
+  echo -e "  ${GN}  🔐 Login:       Benutzer '${WEB_USER}' / Passwort '${WEB_PASSWORD}' (HTTP Basic Auth, beide Ports)${CL}"
   echo -e "  ${GN}  🐚 CLI:         pct enter ${CT_ID}  →  steuer --help${CL}"
   echo -e "  ${GN}  🐚 Terminal:    pct enter ${CT_ID}${CL}"
   if [[ -n "$CT_PASSWORD" ]]; then
@@ -1290,6 +1438,7 @@ print_summary() {
   echo ""
   echo -e "  ${CY}Erste Schritte:${CL}"
   echo "  1. http://${ct_ip}:${APP_PORT} im Browser öffnen und mit '${WEB_USER}' + Passwort anmelden"
+  echo "     (klassische Oberfläche bei Bedarf: http://${ct_ip}:${OLD_PORT})"
   echo "  2. Konfiguration im Container: pct enter ${CT_ID} → steuer config show"
   echo "     (Manifest: ${DATA_DIR}/steuererklaerung.json, Secrets: ${DATA_DIR}/.env)"
   echo "  3. Entität umbenennen/ergänzen: steuer config rename-entity meine-steuer --name \"…\" --kind einzelunternehmen"
@@ -1297,7 +1446,10 @@ print_summary() {
   echo -e "  ${YW}Wichtig:${CL}"
   echo "  - ERiC (ELSTER-Validierung/Abgabe) ist NICHT enthalten (proprietär). Ohne ERiC werden"
   echo "    Erklärungen als XML exportiert und in Mein ELSTER hochgeladen."
-  echo "  - Die Web-UI hat upstream KEIN Login/PWA; Zugriff nur über nginx-Basic-Auth im LAN."
+  echo "  - Beide Oberflächen sind über nginx-Basic-Auth geschützt. Die moderne Oberfläche bringt"
+  echo "    Manifest + Service Worker mit; Browser aktivieren den Service Worker nur in sicheren"
+  echo "    Kontexten (HTTPS oder localhost). Über http://<IP>:${APP_PORT} funktioniert alles normal,"
+  echo "    der Offline-Cache der App-Hülle (nie von API-Daten) erst hinter HTTPS."
   echo "    HTTP ist im LAN unverschlüsselt – nicht ins Internet öffnen (besser TLS davorschalten)."
   echo "  - Finanzdaten (Steuer-IdNr, IBANs, Belege) liegen im Container – Backups einplanen."
   echo ""
@@ -1390,6 +1542,7 @@ do_update() {
   if ! [[ "$APP_PORT" =~ ^[0-9]+$ ]] || (( APP_PORT < 1024 || APP_PORT > 65535 )); then
     APP_PORT="8080"
   fi
+  validate_args
   WEB_PASSWORD="${WEB_PASSWORD:-}"
   read_ct_web_creds "$CT_ID" || true
 
@@ -1484,12 +1637,13 @@ do_status() {
     return 0
   fi
 
-  local port=""
+  local port="" old_port=""
   port=$(get_ct_port "$ct_id")
   if [[ -z "$port" ]]; then port="$APP_PORT"; fi
+  old_port=$((port + 1))
 
   if pct exec "$ct_id" -- systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
-    ok "Service:    ${SERVICE_NAME} läuft (Web-Backend 127.0.0.1:${INTERNAL_PORT}, nginx :${port})"
+    ok "Service:    ${SERVICE_NAME} läuft (Backend 127.0.0.1:${INTERNAL_PORT}, moderne UI :${port}, klassisch :${old_port})"
   else
     err "Service:    ${SERVICE_NAME} läuft NICHT"
     info "Logs:       pct exec ${ct_id} -- journalctl -u ${SERVICE_NAME} -e"
@@ -1521,6 +1675,15 @@ do_status() {
       fi
     else
       warn "Web-UI:     http://${ct_ip}:${port}  (HTTP ${code:-000} ohne Login – erwartet 401; nginx-Auth prüfen)"
+    fi
+
+    local code_old=""
+    code_old=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -u "${WEB_USER}:${WEB_PASSWORD}" \
+               "http://${ct_ip}:${old_port}/" || true)
+    if [[ "$code_old" == "200" ]]; then
+      ok "Klassisch:  http://${ct_ip}:${old_port}  (alte Upstream-UI, HTTP 200 mit Login)"
+    else
+      warn "Klassisch:  http://${ct_ip}:${old_port}  (HTTP ${code_old:-000} – alte Oberfläche nicht erreichbar?)"
     fi
   fi
 

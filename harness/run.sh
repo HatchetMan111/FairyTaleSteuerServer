@@ -166,6 +166,10 @@ case "$cmd" in
         case "$*" in
           *"dist/steuer.gjs.mjs"*) [[ -f "$STATE/no_cli" ]] && exit 1; exit 0 ;;
           *"dist/web/index.html"*) [[ -f "$STATE/no_web" ]] && exit 1; exit 0 ;;
+          *"/opt/steuererklaerung-ui/index.html"*) [[ -f "$STATE/no_ui" ]] && exit 1; exit 0 ;;
+          *"/opt/steuererklaerung-ui/manifest.webmanifest"*) [[ -f "$STATE/no_ui_pwa" ]] && exit 1; exit 0 ;;
+          *"/opt/steuererklaerung-ui/sw.js"*) [[ -f "$STATE/no_ui_pwa" ]] && exit 1; exit 0 ;;
+          *"/opt/steuererklaerung-ui/assets"*) [[ -f "$STATE/no_ui_pwa" ]] && exit 1; exit 0 ;;
           *) exit 0 ;;
         esac
         ;;
@@ -177,8 +181,9 @@ case "$cmd" in
               exit 1
             fi
             echo "${UPSTREAM_VERSION:-v0.1.9}" > "$STATE/$id.version"
-            printf 'PORT=%s\nINTERNAL_PORT=%s\nUPSTREAM_VERSION=%s\n' \
-              "${PORT:-8080}" "${INTERNAL_PORT:-3000}" "${UPSTREAM_VERSION:-}" > "$STATE/$id.install.env"
+            echo "${OLD_PORT:-8081}" > "$STATE/old-port"
+            printf 'PORT=%s\nOLD_PORT=%s\nINTERNAL_PORT=%s\nUPSTREAM_VERSION=%s\n' \
+              "${PORT:-8080}" "${OLD_PORT:-8081}" "${INTERNAL_PORT:-3000}" "${UPSTREAM_VERSION:-}" > "$STATE/$id.install.env"
             printf 'WEB_USER=%s\nWEB_PASSWORD=%s\n' "${WEB_USER:-steuer}" "${WEB_PASSWORD:-pw}" > "$STATE/$id.web-auth.env"
             touch "$STATE/$id.service-active"
             echo "mock: setup-inner.sh ausgeführt (PORT ${PORT:-?}, Version ${UPSTREAM_VERSION:-?})"
@@ -326,8 +331,17 @@ if [[ "$*" == *"api.github.com"* ]]; then exit 0; fi
 if [[ "$*" == *"http://"* ]]; then
   if [[ "$*" == *"/api/meta"* ]]; then
     echo '{"entities":[]}'
+  elif [[ "$*" == *"/manifest.webmanifest"* ]]; then
+    echo '{"name":"Steuererklärung","short_name":"Steuer","start_url":"/"}'
+  elif [[ "$*" == *"/sw.js"* ]]; then
+    echo 'const CACHE = "steuer-shell-v1"; /* cacht nie /api/ */'
   else
-    echo '<!doctype html><html><head><title>Steuererklärung · Review</title></head><body><bh-app></bh-app></body></html>'
+    oldp=$(cat "$STATE/old-port" 2>/dev/null || echo 8081)
+    if [[ "$*" == *":${oldp}/"* ]]; then
+      echo '<!doctype html><html><head><title>Steuererklärung · Review</title></head><body><bh-app></bh-app></body></html>'
+    else
+      echo '<!doctype html><html lang="de"><head><title>Steuererklärung</title><link rel="manifest" href="/manifest.webmanifest"></head><body><div id="root" data-app="steuer"></div><script type="module" src="/assets/index-test.js"></script></body></html>'
+    fi
   fi
   exit 0
 fi
@@ -470,6 +484,18 @@ run --web-password "abc" --yes
 assert_nonzero
 assert_out "Ungültiges Web-Passwort"
 
+t "A13 Port 65535 (kein Platz für klassischen Port)"
+reset_state
+run --port 65535 --yes
+assert_nonzero
+assert_out "nicht möglich"
+
+t "A14 Port 2999 kollidiert mit internem Backend-Port"
+reset_state
+run --port 2999 --yes
+assert_nonzero
+assert_out "kollidieren"
+
 # ══════════════════════════ B. Status/Uninstall ohne CT ═════════════════════
 t "B1 --status ohne Container"
 reset_state
@@ -525,14 +551,25 @@ assert_fcontains "$STATE/pushed/setup-inner.sh" "config init --id meine-steuer"
 assert_fcontains "$STATE/pushed/setup-inner.sh" "auth_basic"
 assert_fcontains "$STATE/pushed/setup-inner.sh" "htpasswd -bc /etc/nginx/.htpasswd-steuer"
 assert_fcontains "$STATE/pushed/setup-inner.sh" "client_max_body_size 100m"
+assert_fcontains "$STATE/pushed/setup-inner.sh" "UI_DIR=/opt/steuererklaerung-ui"
+assert_fcontains "$STATE/pushed/setup-inner.sh" "UI_ARCHIVE_URL"
+assert_fcontains "$STATE/pushed/setup-inner.sh" "ui/dist"
+assert_fcontains "$STATE/pushed/setup-inner.sh" "root \${UI_DIR};"
+assert_fcontains "$STATE/pushed/setup-inner.sh" "listen \${OLD_PORT} default_server;"
+assert_fcontains "$STATE/pushed/setup-inner.sh" "steuererklaerung-klassisch.conf"
+assert_fcontains "$STATE/pushed/setup-inner.sh" 'try_files \$uri \$uri/ /index.html;'
+assert_fcontains "$STATE/pushed/setup-inner.sh" 'data-app="steuer"'
+assert_fcontains "$STATE/pushed/setup-inner.sh" "manifest.webmanifest"
+assert_fcontains "$STATE/pushed/setup-inner.sh" "OLD_PORT=\${OLD_PORT}"
 assert_fcontains "$STATE/pushed/setup-inner.sh" "ExecStart=/usr/local/bin/steuer web --host 127.0.0.1 --port 3000"
 assert_fcontains "$STATE/pushed/setup-inner.sh" "ProtectSystem=strict"
 assert_fcontains "$STATE/pushed/setup-inner.sh" "systemctl restart steuererklaerung"
 assert_fcontains "$STATE/pushed/setup-inner.sh" "systemctl restart nginx"
 assert_fcontains "$STATE/pushed/setup-inner.sh" "HTTP \${code_noauth:-?} ohne Login, erwartet 401"
-assert_calls 1 "pct exec 200 -- env PORT=8080 INTERNAL_PORT=3000"
+assert_calls 1 "pct exec 200 -- env PORT=8080 OLD_PORT=8081 INTERNAL_PORT=3000"
 assert_calls 1 "TZ_NAME=Europe/Berlin"
 assert_calls 1 "UPSTREAM_VERSION=v0.1.9"
+assert_calls 1 "UI_ARCHIVE_URL=https://codeload.github.com/HatchetMan111/FairyTaleSteuerServer/tar.gz/refs/heads/main"
 assert_calls 1 "WEB_USER=steuer"
 assert_out "DNS im Container funktioniert"
 assert_out "Service steuererklaerung läuft"
@@ -540,16 +577,22 @@ assert_out "CLI-Bundle vorhanden"
 assert_out "Web-Build vorhanden"
 assert_out "nginx-Basic-Auth aktiv"
 assert_out "Web-API mit Login erreichbar"
-assert_out "Web-UI liefert die App-Shell"
+assert_out "Moderne Web-UI liefert die App-Shell"
+assert_out "PWA-Manifest und Service Worker erreichbar"
+assert_out "Klassische Oberfläche erreichbar (http://10.120.5.201:8081"
 assert_out "Steuererklärung ist bereit!"
-assert_out "Web-UI:      http://10.120.5.201:8080"
+assert_out "Web-UI:      http://10.120.5.201:8080  (moderne Oberfläche mit PWA)"
+assert_out "Klassisch:   http://10.120.5.201:8081"
 assert_out "Login:       Benutzer 'steuer' / Passwort"
 assert_out "Version:     v0.1.9 (JumpLink/steuererklaerung)"
 assert_out "Ressourcen:  2 vCPU, 4096 MB RAM, 10G Disk (local)"
 assert_out "Update:"
 assert_out "Deinstall:"
 assert_out "ERiC (ELSTER-Validierung/Abgabe) ist NICHT enthalten"
-assert_out "KEIN Login/PWA"
+assert_out "Manifest + Service Worker mit"
+assert_out "Offline-Cache der App-Hülle (nie von API-Daten)"
+assert_out "Moderne Oberfläche vorhanden"
+assert_out "PWA-Dateien vorhanden"
 
 t "C2 Custom-Optionen (ID, Port, statische IP, SSH-Key, Web-Login, Version)"
 reset_state
@@ -566,10 +609,11 @@ assert_calls 1 "--memory 8192"
 assert_calls 1 "--rootfs local:16"
 assert_calls 1 "--net0 name=eth0,bridge=vmbr0,ip=192.168.1.50/24,gw=192.168.1.1"
 assert_calls 1 "--ssh-public-keys"
-assert_calls 1 "pct exec 250 -- env PORT=9123 INTERNAL_PORT=3000"
+assert_calls 1 "pct exec 250 -- env PORT=9123 OLD_PORT=9124 INTERNAL_PORT=3000"
 assert_calls 1 "UPSTREAM_VERSION=v0.1.8"
 assert_calls 1 "WEB_USER=testuser WEB_PASSWORD=TestPass-1234"
 assert_out "Web-UI:      http://192.168.1.50:9123"
+assert_out "Klassisch:   http://192.168.1.50:9124"
 assert_out "Ressourcen:  4 vCPU, 8192 MB RAM, 16G Disk (local)"
 assert_out "Version:     v0.1.8 (JumpLink/steuererklaerung)"
 
@@ -630,7 +674,7 @@ assert_exit 0
 assert_out "Update Steuererklärung"
 assert_out "Update abgeschlossen"
 assert_out "http://10.120.5.201:9123"
-assert_calls 1 "pct exec 200 -- env PORT=9123 INTERNAL_PORT=3000"
+assert_calls 1 "pct exec 200 -- env PORT=9123 OLD_PORT=9124 INTERNAL_PORT=3000"
 assert_calls 1 "UPSTREAM_VERSION=v0.1.9"
 assert_calls 1 "WEB_USER=steuer WEB_PASSWORD=geheim1234"
 assert_no_calls "pct create"
@@ -659,7 +703,7 @@ printf 'PORT=9123\nINTERNAL_PORT=3000\nUPSTREAM_VERSION=v0.1.9\n' > "$STATE/200.
 : > "$STATE/calls.log"
 run --update --yes --port 9000
 assert_exit 0
-assert_calls 1 "pct exec 200 -- env PORT=9000 INTERNAL_PORT=3000"
+assert_calls 1 "pct exec 200 -- env PORT=9000 OLD_PORT=9001 INTERNAL_PORT=3000"
 assert_out "http://10.120.5.201:9000"
 
 # ══════════════════════════ F. --status ═════════════════════════════════════
@@ -676,6 +720,7 @@ assert_out "Container:  200 (steuererklaerung) – running"
 assert_out "Service:    steuererklaerung läuft"
 assert_out "Version:    Steuererklärung v0.1.9"
 assert_out "Web-UI:     http://10.120.5.201:8080  (HTTP 401 ohne Login, 200 mit Login 'steuer')"
+assert_out "Klassisch:  http://10.120.5.201:8081  (alte Upstream-UI, HTTP 200 mit Login)"
 assert_out "Web-Passwort:"
 assert_out "Daten:      /var/lib/steuererklaerung (4.0M)"
 
@@ -794,6 +839,22 @@ run --yes
 assert_nonzero
 assert_out "läuft nach pct create nicht"
 assert_out "Architektur"
+
+t "I6 moderne UI fehlt → Verifikation schlägt fehl"
+reset_state
+touch "$STATE/no_ui"
+run --yes
+assert_nonzero
+assert_out "Moderne Oberfläche fehlt im Container"
+assert_out "Phase     : Verifikation"
+
+t "I7 PWA-Dateien fehlen → Verifikation schlägt fehl"
+reset_state
+touch "$STATE/no_ui_pwa"
+run --yes
+assert_nonzero
+assert_out "PWA-Dateien oder Assets fehlen"
+assert_out "Phase     : Verifikation"
 
 # ══════════════════════════ J. Debug / non-interaktiv / Einzeiler ═══════════
 t "J1 --debug liefert bash -x-Trace"

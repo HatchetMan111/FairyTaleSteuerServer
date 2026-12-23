@@ -11,3 +11,10 @@
 # Lokale Testartefakte
 .shots/
 harness/.tmp/
+
+# UI-Abhängigkeiten (ui/dist wird bewusst mitcommittet)
+ui/node_modules/
+
+# Python
+__pycache__/
+*.pyc
